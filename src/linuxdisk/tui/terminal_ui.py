@@ -2,6 +2,7 @@ import os
 import sys
 from typing import Any, Dict, List
 
+from .. import __version__
 from ..core.benchmark_engine import BenchmarkEngine
 from ..core.disk_scanner import DiskScanner
 from ..core.exporter import ListingExporter
@@ -223,4 +224,8 @@ class TerminalUI:
         sys.stdout.flush()
 
     def _print_header(self):
-        print(f"{self.C_BG_BLUE}{self.C_WHITE}{self.C_BOLD}   💾 LinuxDisk — CrystalDisk Unified Suite for Ubuntu / Linux   {self.C_RESET}\n")
+        print(
+            f"{self.C_BG_BLUE}{self.C_WHITE}{self.C_BOLD}"
+            f"   💾 LinuxDisk v{__version__} — CrystalDisk Unified Suite for Ubuntu / Linux   "
+            f"{self.C_RESET}\n"
+        )

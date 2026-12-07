@@ -1,6 +1,8 @@
 import datetime
 from typing import Any, Dict
 
+from .. import __version__
+
 
 class ListingExporter:
     """Generates verified selling proofs and markdown certificates for Linux storage devices."""
@@ -41,7 +43,7 @@ class ListingExporter:
             uncorr_str = "`N/A` (S.M.A.R.T. not read)"
 
         md = f"""# 📦 Storage Health & Performance Certificate
-**Verified on:** `{timestamp}` via **LinuxDisk** (CrystalDisk Suite for Linux)
+**Verified on:** `{timestamp}` via **LinuxDisk v{__version__}** (CrystalDisk Suite for Linux)
 
 ---
 ### 🔍 Hardware Information

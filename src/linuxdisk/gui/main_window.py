@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Dict, List, Optional, Tuple
 
+from .. import __version__
 from ..core.benchmark_engine import BenchmarkEngine
 from ..core.disk_scanner import DiskScanner
 from ..core.exporter import ListingExporter
@@ -16,7 +17,7 @@ class LinuxDiskGUI:
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("LinuxDisk — CrystalDisk Suite for Linux")
+        self.root.title(f"LinuxDisk v{__version__} — CrystalDisk Suite for Linux")
         self.root.geometry("1020x740")
         self.root.minsize(900, 620)
         self.root.configure(bg="#1e1e24")
@@ -113,6 +114,17 @@ class LinuxDiskGUI:
             header, text="💾 LinuxDisk", font=("Helvetica", 16, "bold"), fg=self.fg_primary, bg=self.bg_dark
         )
         lbl_title.pack(side="left")
+
+        lbl_ver = tk.Label(
+            header,
+            text=f"v{__version__}",
+            font=("Helvetica", 9, "bold"),
+            fg=self.fg_secondary,
+            bg=self.bg_card,
+            padx=6,
+            pady=2,
+        )
+        lbl_ver.pack(side="left", padx=(8, 0), pady=4)
 
         is_root = os.geteuid() == 0 if hasattr(os, "geteuid") else False
         perm_text = "🔒 Sudo Mode (Full Access)" if is_root else "⚠️ Standard User (Run with sudo for full S.M.A.R.T.)"
