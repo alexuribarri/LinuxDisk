@@ -1,20 +1,39 @@
 #!/usr/bin/env bash
-# LinuxDisk launcher with environment preservation for X11/Wayland display under sudo
+# LinuxDisk launcher with environment preservation for X11/Wayland display under sudo/pkexec
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
-# If running with sudo without DISPLAY preserved, check if caller user had DISPLAY
-if [ -n "$SUDO_USER" ] && [ -z "$DISPLAY" ]; then
+CALLER_USER="${SUDO_USER}"
+if [ -z "$CALLER_USER" ] && [ -n "$PKEXEC_UID" ]; then
+    CALLER_USER=$(id -un "$PKEXEC_UID" 2>/dev/null || true)
+fi
+
+# Sanitize if literal '$DISPLAY' or '$XAUTHORITY' was passed from a non-shell .desktop Exec line
+if [ "$DISPLAY" = '$DISPLAY' ]; then
+    unset DISPLAY
+fi
+if [ "$XAUTHORITY" = '$XAUTHORITY' ]; then
+    unset XAUTHORITY
+fi
+
+if [ -n "$CALLER_USER" ] && [ -z "$DISPLAY" ]; then
     export DISPLAY=":0"
 fi
 
-if [ -n "$SUDO_USER" ] && [ -z "$XAUTHORITY" ]; then
-    USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
-    if [ -f "$USER_HOME/.Xauthority" ]; then
+if [ -n "$CALLER_USER" ] && [ -z "$XAUTHORITY" ]; then
+    USER_UID=$(id -u "$CALLER_USER" 2>/dev/null || true)
+    USER_HOME=$(getent passwd "$CALLER_USER" | cut -d: -f6)
+    if [ -n "$USER_UID" ] && [ -d "/run/user/$USER_UID" ]; then
+        XAUTH_CANDIDATE=$(find "/run/user/$USER_UID" -maxdepth 1 \( -name ".mutter-Xwaylandauth.*" -o -name "Xauthority" \) 2>/dev/null | head -n 1)
+        if [ -n "$XAUTH_CANDIDATE" ]; then
+            export XAUTHORITY="$XAUTH_CANDIDATE"
+        fi
+    fi
+    if [ -z "$XAUTHORITY" ] && [ -f "$USER_HOME/.Xauthority" ]; then
         export XAUTHORITY="$USER_HOME/.Xauthority"
     fi
 fi
 
 # Run python app
 export PYTHONPATH="${SCRIPT_DIR}:${PYTHONPATH}"
-exec python3 "${SCRIPT_DIR}/src/app.py" "$@"
+exec python3 -m src.app "$@"

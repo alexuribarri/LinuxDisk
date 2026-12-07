@@ -154,40 +154,65 @@ class SmartEngine:
 
         # Parse NVMe Health Information Log (if SSD)
         nvme_log = json_data.get("nvme_smart_health_information_log", {})
+        nvme_wear = 0
+        nvme_spare = 100
+        nvme_spare_thresh = 10
+        nvme_media_errors = 0
+        nvme_crit_warning = 0
+
         if nvme_log:
             interface = "NVMe"
             rotation_rate = "Solid State (SSD)"
             if "temperature" in nvme_log:
                 temperature = nvme_log["temperature"]
+            if "critical_warning" in nvme_log:
+                nvme_crit_warning = nvme_log["critical_warning"]
             if "percentage_used" in nvme_log:
-                wear = nvme_log["percentage_used"]
+                nvme_wear = nvme_log["percentage_used"]
                 attributes.append({
                     "id": 1,
                     "id_hex": "01",
                     "name": "Percentage Used (Wear Level)",
-                    "current": 100 - min(wear, 100),
-                    "worst": 100 - min(wear, 100),
+                    "current": max(0, 100 - nvme_wear),
+                    "worst": max(0, 100 - nvme_wear),
                     "threshold": 0,
-                    "raw_value": wear,
-                    "raw_formatted": f"{wear}%",
+                    "raw_value": nvme_wear,
+                    "raw_formatted": f"{nvme_wear}%",
                     "is_critical": True,
-                    "status": "CAUTION" if wear > 90 else "GOOD",
-                    "interpretation": f"{100 - min(wear, 100)}% life remaining"
+                    "status": "BAD" if nvme_wear >= 100 else ("CAUTION" if nvme_wear >= 90 else "GOOD"),
+                    "interpretation": f"{max(0, 100 - nvme_wear)}% life remaining"
                 })
             if "available_spare" in nvme_log:
-                spare = nvme_log["available_spare"]
+                nvme_spare = nvme_log["available_spare"]
+                nvme_spare_thresh = nvme_log.get("available_spare_threshold", 10)
                 attributes.append({
                     "id": 2,
                     "id_hex": "02",
                     "name": "Available Spare Blocks",
-                    "current": spare,
-                    "worst": spare,
-                    "threshold": nvme_log.get("available_spare_threshold", 10),
-                    "raw_value": spare,
-                    "raw_formatted": f"{spare}%",
+                    "current": nvme_spare,
+                    "worst": nvme_spare,
+                    "threshold": nvme_spare_thresh,
+                    "raw_value": nvme_spare,
+                    "raw_formatted": f"{nvme_spare}%",
                     "is_critical": True,
-                    "status": "BAD" if spare < 10 else "GOOD",
+                    "status": "BAD" if nvme_spare <= nvme_spare_thresh else ("CAUTION" if nvme_spare <= nvme_spare_thresh + 10 else "GOOD"),
                     "interpretation": "Flash reserve capacity"
+                })
+            if "media_errors" in nvme_log:
+                nvme_media_errors = nvme_log["media_errors"]
+                uncorrectable_count = nvme_media_errors
+                attributes.append({
+                    "id": 5,
+                    "id_hex": "05",
+                    "name": "Media and Data Integrity Errors",
+                    "current": 100 if nvme_media_errors == 0 else 0,
+                    "worst": 100 if nvme_media_errors == 0 else 0,
+                    "threshold": 0,
+                    "raw_value": nvme_media_errors,
+                    "raw_formatted": str(nvme_media_errors),
+                    "is_critical": True,
+                    "status": "BAD" if nvme_media_errors > 0 else "GOOD",
+                    "interpretation": "0 media errors" if nvme_media_errors == 0 else f"{nvme_media_errors} media errors"
                 })
             if "data_units_read" in nvme_log:
                 tb_read = (nvme_log["data_units_read"] * 1000 * 512) / (1024**4)
@@ -226,17 +251,38 @@ class SmartEngine:
 
         # Health Grade Calculation
         health_grade = "GOOD"
-        health_score = 100
+        health_score = max(0, 100 - nvme_wear) if nvme_log else 100
         reasons = []
+
+        smart_passed = json_data.get("smart_status", {}).get("passed", True)
+        if smart_passed is False or nvme_crit_warning > 0:
+            health_grade = "BAD"
+            health_score = min(health_score, 20)
+            reasons.append("Critical: S.M.A.R.T. overall health check failed!")
+
+        if nvme_log:
+            if nvme_wear >= 100:
+                health_grade = "BAD"
+                health_score = min(health_score, 10)
+                reasons.append(f"NVMe wear level reached {nvme_wear}%.")
+            elif nvme_wear >= 90 and health_grade != "BAD":
+                health_grade = "CAUTION"
+                reasons.append(f"NVMe wear level is high ({nvme_wear}%).")
+
+            if nvme_spare <= nvme_spare_thresh:
+                health_grade = "BAD"
+                health_score = min(health_score, 25)
+                reasons.append(f"Available spare ({nvme_spare}%) below threshold ({nvme_spare_thresh}%).")
 
         if reallocated_count > 0:
             if reallocated_count > 20:
                 health_grade = "BAD"
-                health_score = 40
+                health_score = min(health_score, 40)
                 reasons.append(f"Critical: {reallocated_count} Reallocated Sectors detected.")
             else:
-                health_grade = "CAUTION"
-                health_score = 75
+                if health_grade != "BAD":
+                    health_grade = "CAUTION"
+                health_score = min(health_score, 75)
                 reasons.append(f"Warning: {reallocated_count} Reallocated Sectors detected.")
 
         if pending_count > 0:
@@ -248,7 +294,7 @@ class SmartEngine:
         if uncorrectable_count > 0:
             health_grade = "BAD"
             health_score = min(health_score, 35)
-            reasons.append(f"{uncorrectable_count} Offline Uncorrectable Sectors.")
+            reasons.append(f"{uncorrectable_count} Uncorrectable / Media Errors.")
 
         if not reasons:
             reasons.append("All S.M.A.R.T. health parameters verified optimal. 0 bad sectors.")

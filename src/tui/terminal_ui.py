@@ -85,7 +85,7 @@ class TerminalUI:
             if act == "1":
                 self._show_smart_table(smart)
             elif act == "2":
-                mounts = disk.get("mounts", [])
+                mounts = sorted(disk.get("mounts", []), key=lambda m: (1 if m.startswith("/boot") else 0))
                 target = mounts[0] if mounts else "/tmp"
                 print(f"\n{self.C_BOLD}Running benchmark on {target}...{self.C_RESET}")
                 

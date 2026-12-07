@@ -21,12 +21,29 @@ class LinuxDiskGUI:
         self.bench_engine = BenchmarkEngine()
         self.disks: List[Dict[str, Any]] = []
         self.selected_disk: Optional[Dict[str, Any]] = None
-        self.benchmark_results: Dict[str, Any] = {}
+        self.benchmark_results_by_disk: Dict[str, Dict[str, Any]] = {}
         self.is_benchmarking = False
+        self.user_home = self._resolve_user_home()
 
         self._setup_styles()
         self._build_layout()
         self.refresh_disks()
+
+    @staticmethod
+    def _resolve_user_home() -> str:
+        import pwd
+        caller = os.environ.get("SUDO_USER")
+        if not caller and os.environ.get("PKEXEC_UID"):
+            try:
+                caller = pwd.getpwuid(int(os.environ["PKEXEC_UID"])).pw_name
+            except Exception:
+                pass
+        if caller:
+            try:
+                return pwd.getpwnam(caller).pw_dir
+            except Exception:
+                pass
+        return os.path.expanduser("~")
 
     def _setup_styles(self):
         style = ttk.Style()
@@ -67,8 +84,8 @@ class LinuxDiskGUI:
         lbl_perm = tk.Label(header, text=perm_text, font=("Helvetica", 9, "bold"), fg=perm_color, bg=self.bg_dark)
         lbl_perm.pack(side="left", padx=12, pady=4)
 
-        btn_rescan = tk.Button(header, text="🔄 Rescan Disks", command=self.refresh_disks, bg=self.bg_card, fg=self.fg_primary, relief="flat", padx=10, pady=4, cursor="hand2")
-        btn_rescan.pack(side="right")
+        self.btn_rescan = tk.Button(header, text="🔄 Rescan Disks", command=self.refresh_disks, bg=self.bg_card, fg=self.fg_primary, relief="flat", padx=10, pady=4, cursor="hand2")
+        self.btn_rescan.pack(side="right")
 
         # Main Body Splitter (Sidebar + Detail)
         body = tk.Frame(self.root, bg=self.bg_dark)
@@ -115,7 +132,7 @@ class LinuxDiskGUI:
         info_frame = tk.Frame(top_card, bg=self.bg_card)
         info_frame.pack(side="left", fill="both", expand=True)
 
-        self.lbl_model = tk.Label(info_frame, text="Select a drive...", font=("Helvetica", 14, "bold"), fg=self.fg_primary, bg=self.bg_card)
+        self.lbl_model = tk.Label(info_frame, text="Scanning drives...", font=("Helvetica", 14, "bold"), fg=self.fg_primary, bg=self.bg_card)
         self.lbl_model.pack(anchor="w")
 
         self.lbl_specs = tk.Label(info_frame, text="Capacity: -- | Interface: -- | Speed: --", font=("Helvetica", 10), fg=self.fg_secondary, bg=self.bg_card)
@@ -181,7 +198,7 @@ class LinuxDiskGUI:
 
         tk.Label(ctrl_bar, text="Target:", font=("Helvetica", 10), fg=self.fg_secondary, bg=self.bg_card).pack(side="left")
         self.target_dir_var = tk.StringVar(value="/tmp")
-        self.cmb_target = ttk.Combobox(ctrl_bar, textvariable=self.target_dir_var, values=["/tmp", os.path.expanduser("~")], width=18)
+        self.cmb_target = ttk.Combobox(ctrl_bar, textvariable=self.target_dir_var, values=["/tmp", self.user_home], width=18)
         self.cmb_target.pack(side="left", padx=(4, 4))
 
         btn_browse = tk.Button(ctrl_bar, text="Browse...", font=("Helvetica", 9), bg=self.bg_highlight, fg=self.fg_primary, padx=6, pady=2, relief="flat", command=self._browse_target_folder)
@@ -221,7 +238,7 @@ class LinuxDiskGUI:
             self.bench_score_widgets[pid] = {"read": read_box, "write": write_box}
 
     def _browse_target_folder(self):
-        d = filedialog.askdirectory(title="Select Target Folder to Benchmark")
+        d = filedialog.askdirectory(title="Select Target Folder to Benchmark", initialdir=self.user_home)
         if d:
             self.target_dir_var.set(d)
 
@@ -239,13 +256,26 @@ class LinuxDiskGUI:
         self.txt_proof.pack(fill="both", expand=True, padx=8, pady=4)
 
     def refresh_disks(self):
-        self.disks = self.scanner.scan_disks()
+        self.btn_rescan.config(state="disabled", text="⏳ Scanning...")
+        self.lbl_model.config(text="Scanning physical disks...")
+
+        def _scan_worker():
+            disks = self.scanner.scan_disks()
+            self.root.after(0, lambda: self._on_disks_scanned(disks))
+
+        threading.Thread(target=_scan_worker, daemon=True).start()
+
+    def _on_disks_scanned(self, disks: List[Dict[str, Any]]):
+        self.disks = disks
+        self.btn_rescan.config(state="normal", text="🔄 Rescan Disks")
         self.disk_listbox.delete(0, tk.END)
         for d in self.disks:
             self.disk_listbox.insert(tk.END, f"{d['model']} ({d['size_formatted']})")
         if self.disks:
             self.disk_listbox.selection_set(0)
             self._display_disk(self.disks[0])
+        else:
+            self.lbl_model.config(text="No physical disks found")
 
     def _on_disk_selected(self, event):
         sel = self.disk_listbox.curselection()
@@ -255,15 +285,24 @@ class LinuxDiskGUI:
     def _display_disk(self, disk: Dict[str, Any]):
         self.selected_disk = disk
         smart = disk.get("smart") or {}
+        disk_bench = self.benchmark_results_by_disk.get(disk["path"], {})
 
-        # Update available target directories
+        # Reset or populate benchmark score boxes for the selected disk
+        for pid, widgets in self.bench_score_widgets.items():
+            rdata = disk_bench.get(pid, {})
+            r_val = rdata.get("read_mbs")
+            w_val = rdata.get("write_mbs")
+            widgets["read"].config(text=f"{r_val:.1f} MB/s" if r_val is not None else "-- MB/s")
+            widgets["write"].config(text=f"{w_val:.1f} MB/s" if w_val is not None else "-- MB/s")
+
+        # Update available target directories (deprioritize /boot and /boot/efi)
         import shutil
-        mounts = disk.get("mounts", [])
+        mounts = sorted(disk.get("mounts", []), key=lambda m: (1 if m.startswith("/boot") else 0))
         avail_targets = []
         for m in mounts:
             if os.path.exists(m) and os.access(m, os.W_OK):
                 avail_targets.append(m)
-        avail_targets.extend(["/tmp", os.path.expanduser("~")])
+        avail_targets.extend([self.user_home, "/tmp"])
         avail_targets = list(dict.fromkeys(avail_targets))
         self.cmb_target["values"] = avail_targets
 
@@ -317,7 +356,7 @@ class LinuxDiskGUI:
             ))
 
         # Update Proof Markdown
-        md = ListingExporter.generate_markdown(disk, self.benchmark_results)
+        md = ListingExporter.generate_markdown(disk, disk_bench)
         self.txt_proof.delete("1.0", tk.END)
         self.txt_proof.insert("1.0", md)
 
@@ -329,6 +368,7 @@ class LinuxDiskGUI:
             return
 
         target_dir = self.target_dir_var.get().strip() or "/tmp"
+        active_disk_path = self.selected_disk["path"] if self.selected_disk else None
 
         self.is_benchmarking = True
         self.btn_run_bench.config(text="⏹ STOP", bg=self.accent_red)
@@ -341,7 +381,8 @@ class LinuxDiskGUI:
 
             try:
                 res = self.bench_engine.run_benchmark(target_dir, size_mb, on_progress)
-                self.benchmark_results = res
+                if active_disk_path:
+                    self.benchmark_results_by_disk[active_disk_path] = res
             except Exception as e:
                 self.bench_engine.last_error = str(e)
             finally:
@@ -367,7 +408,8 @@ class LinuxDiskGUI:
         self.is_benchmarking = False
         self.btn_run_bench.config(text="▶ ALL", bg=self.accent_teal)
         if self.selected_disk:
-            md = ListingExporter.generate_markdown(self.selected_disk, self.benchmark_results)
+            disk_bench = self.benchmark_results_by_disk.get(self.selected_disk["path"], {})
+            md = ListingExporter.generate_markdown(self.selected_disk, disk_bench)
             self.txt_proof.delete("1.0", tk.END)
             self.txt_proof.insert("1.0", md)
 

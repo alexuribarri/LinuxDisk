@@ -2,6 +2,10 @@ import sys
 import os
 import argparse
 
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    __package__ = "src"
+
 def main():
     parser = argparse.ArgumentParser(description="LinuxDisk — CrystalDisk Unified Suite for Ubuntu / Linux")
     parser.add_argument("--cli", "--tui", action="store_true", help="Launch in interactive Terminal UI mode")

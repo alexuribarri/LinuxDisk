@@ -45,6 +45,9 @@ class DiskScanner:
                 if smart_info and smart_info.get("rotation_rate"):
                     rotation = smart_info["rotation_rate"]
 
+                # Transport
+                tran = item.get("tran") or ("nvme" if "nvme" in path else "sata/usb")
+
                 # Mountpoints
                 mounts = self._collect_mountpoints(item)
 
@@ -56,7 +59,7 @@ class DiskScanner:
                     "size_bytes": size_bytes,
                     "size_formatted": self.format_bytes(size_bytes),
                     "rotation": rotation,
-                    "transport": item.get("tran", "SATA/USB").upper(),
+                    "transport": tran.upper(),
                     "mounts": mounts,
                     "smart": smart_info
                 }
@@ -75,28 +78,39 @@ class DiskScanner:
                 data = json.loads(res.stdout)
                 devices = data.get("blockdevices", [])
                 # Only keep real physical disks (type == "disk")
-                return [d for d in devices if d.get("type") == "disk" and not d.get("name", "").startswith("loop")]
+                return [d for d in devices if d.get("type") == "disk" and not d.get("name", "").startswith(("loop", "zram", "ram"))]
         except Exception:
             pass
         return []
 
     def _collect_mountpoints(self, device_node: Dict[str, Any]) -> List[str]:
         mounts = []
-        raw_mounts = device_node.get("mountpoints") or [device_node.get("mountpoint")]
-        for m in raw_mounts:
-            if m and isinstance(m, str) and m not in mounts:
-                mounts.append(m)
 
-        for child in device_node.get("children", []):
-            child_mounts = child.get("mountpoints") or [child.get("mountpoint")]
-            for cm in child_mounts:
-                if cm and isinstance(cm, str) and cm not in mounts:
-                    mounts.append(cm)
+        def _walk(node: Dict[str, Any]):
+            raw_mounts = node.get("mountpoints") or [node.get("mountpoint")]
+            for m in raw_mounts:
+                if m and isinstance(m, str) and not m.startswith("[") and m not in mounts:
+                    mounts.append(m)
+            for child in node.get("children", []) or []:
+                if isinstance(child, dict):
+                    _walk(child)
+
+        _walk(device_node)
         return mounts
 
     def _fallback_sysfs_scan(self) -> List[Dict[str, Any]]:
         disks = []
-        for sys_path in glob.glob("/sys/block/sd*") + glob.glob("/sys/block/nvme*n1"):
+        proc_mounts: Dict[str, List[str]] = {}
+        try:
+            with open("/proc/mounts", "r") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[0].startswith("/dev/"):
+                        proc_mounts.setdefault(parts[0], []).append(parts[1])
+        except Exception:
+            pass
+
+        for sys_path in glob.glob("/sys/block/sd*") + glob.glob("/sys/block/nvme*n*"):
             name = os.path.basename(sys_path)
             dev_path = f"/dev/{name}"
             smart_info = self.smart_engine.get_smart_data(dev_path)
@@ -108,6 +122,13 @@ class DiskScanner:
                     sectors = int(f.read().strip() or 0)
                     size_bytes = sectors * 512
 
+            mounts = []
+            for mdev, mpaths in proc_mounts.items():
+                if mdev == dev_path or mdev.startswith(dev_path):
+                    for mp in mpaths:
+                        if mp not in mounts:
+                            mounts.append(mp)
+
             disks.append({
                 "path": dev_path,
                 "name": name,
@@ -115,9 +136,9 @@ class DiskScanner:
                 "serial": smart_info.get("serial", "Unknown") if smart_info else "Unknown",
                 "size_bytes": size_bytes,
                 "size_formatted": self.format_bytes(size_bytes),
-                "rotation": "7200 RPM" if "sd" in name else "Solid State (SSD)",
+                "rotation": (smart_info.get("rotation_rate") if smart_info else None) or ("7200 RPM" if "sd" in name else "Solid State (SSD)"),
                 "transport": "NVMe" if "nvme" in name else "SATA/USB",
-                "mounts": ["/"],
+                "mounts": mounts,
                 "smart": smart_info
             })
         return disks

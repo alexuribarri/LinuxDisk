@@ -3,7 +3,7 @@ Version=1.0
 Type=Application
 Name=LinuxDisk
 Comment=CrystalDisk Unified Suite for Ubuntu (S.M.A.R.T. Health & Speed Benchmark)
-Exec=pkexec env DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY /usr/local/bin/linuxdisk
+Exec=bash -c 'xhost +SI:localuser:root >/dev/null 2>&1; pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" /home/alex/Coding/LinuxDisk/linuxdisk'
 Icon=utilities-system-monitor
 Terminal=false
 Categories=System;HardwareSettings;Utility;

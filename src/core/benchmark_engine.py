@@ -91,11 +91,12 @@ class BenchmarkEngine:
             }
 
             # 1. Write Test
+            profile_mb = min(actual_mb, 64) if "RND" in pid else actual_mb
             if progress_cb:
-                progress_cb(f"Writing {profile['name']} ({actual_mb}MB)...", completed_steps / total_tests, results)
+                progress_cb(f"Writing {profile['name']} ({profile_mb}MB)...", completed_steps / total_tests, results)
 
             try:
-                write_res = self._execute_write(temp_file, profile, actual_mb)
+                write_res = self._execute_write(temp_file, profile, profile_mb)
                 if write_res:
                     results[pid]["write_mbs"] = write_res["mbs"]
                     results[pid]["write_iops"] = write_res["iops"]
@@ -113,7 +114,7 @@ class BenchmarkEngine:
                 progress_cb(f"Reading {profile['name']}...", completed_steps / total_tests, results)
 
             try:
-                read_res = self._execute_read(temp_file, profile, actual_mb)
+                read_res = self._execute_read(temp_file, profile, profile_mb)
                 if read_res:
                     results[pid]["read_mbs"] = read_res["mbs"]
                     results[pid]["read_iops"] = read_res["iops"]
@@ -137,21 +138,44 @@ class BenchmarkEngine:
         return results
 
     def _open_direct(self, filepath: str, flags: int) -> int:
-        """Opens file attempting O_DIRECT, falling back to standard unbuffered sync if direct I/O is not supported by filesystem."""
+        """Opens file attempting O_DIRECT with a 4K-aligned probe, falling back to O_SYNC if direct I/O is not supported."""
         if hasattr(os, "O_DIRECT"):
+            fd = -1
+            probe_buf = None
             try:
-                return os.open(filepath, flags | os.O_DIRECT, 0o666)
+                fd = os.open(filepath, flags | os.O_DIRECT, 0o666)
+                # Verify that O_DIRECT read/write works on this filesystem (e.g. tmpfs may allow open but fail I/O with EINVAL)
+                probe_buf = mmap.mmap(-1, 4096)
+                if flags & (os.O_WRONLY | os.O_RDWR):
+                    os.pwrite(fd, probe_buf, 0)
+                    if flags & os.O_TRUNC:
+                        os.ftruncate(fd, 0)
+                else:
+                    os.preadv(fd, [probe_buf], 0)
+                return fd
             except Exception:
-                pass
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except Exception:
+                        pass
+            finally:
+                if probe_buf is not None:
+                    try:
+                        probe_buf.close()
+                    except Exception:
+                        pass
         return os.open(filepath, flags | os.O_SYNC, 0o666)
 
     def _execute_write(self, filepath: str, profile: Dict[str, Any], total_mb: int) -> Optional[Dict[str, float]]:
         block_size = profile["block_size"]
+        queue_depth = max(1, int(profile.get("queue", 1)))
         total_bytes = total_mb * 1024 * 1024
         total_blocks = max(1, total_bytes // block_size)
 
-        # Prepare random buffer
-        raw_data = os.urandom(block_size)
+        # Prepare 4K page-aligned buffer via anonymous mmap (required for Linux O_DIRECT)
+        aligned_buf = mmap.mmap(-1, block_size)
+        aligned_buf.write(os.urandom(block_size))
 
         flags = os.O_RDWR | os.O_CREAT | os.O_TRUNC
         fd = self._open_direct(filepath, flags)
@@ -162,22 +186,49 @@ class BenchmarkEngine:
             written_bytes = 0
 
             if is_random:
-                # Random write: seek to sector-aligned offsets
+                # Pre-allocate file size so random offsets within the range are valid
+                try:
+                    os.posix_fallocate(fd, 0, total_bytes)
+                except Exception:
+                    pass
+
                 count = min(total_blocks, 4096)
-                for _ in range(count):
-                    if self.should_stop:
-                        break
-                    offset = random.randint(0, max(0, total_blocks - 1)) * block_size
-                    os.lseek(fd, offset, os.SEEK_SET)
-                    w = os.write(fd, raw_data)
-                    written_bytes += w
+                if queue_depth > 1:
+                    from concurrent.futures import ThreadPoolExecutor
+                    offsets = [random.randint(0, max(0, total_blocks - 1)) * block_size for _ in range(count)]
+                    def _write_at(off: int) -> int:
+                        if self.should_stop:
+                            return 0
+                        return os.pwrite(fd, aligned_buf, off)
+                    with ThreadPoolExecutor(max_workers=min(queue_depth, 16)) as pool:
+                        for w in pool.map(_write_at, offsets):
+                            written_bytes += w
+                else:
+                    for _ in range(count):
+                        if self.should_stop:
+                            break
+                        offset = random.randint(0, max(0, total_blocks - 1)) * block_size
+                        w = os.pwrite(fd, aligned_buf, offset)
+                        written_bytes += w
             else:
-                # Sequential write
-                for _ in range(total_blocks):
-                    if self.should_stop:
-                        break
-                    w = os.write(fd, raw_data)
-                    written_bytes += w
+                # Sequential write (use pwritev with iovec batching when queue > 1)
+                batch = min(queue_depth, 8)
+                if batch > 1 and hasattr(os, "pwritev"):
+                    buffers = [aligned_buf] * batch
+                    idx = 0
+                    while idx < total_blocks:
+                        if self.should_stop:
+                            break
+                        cur_batch = min(batch, total_blocks - idx)
+                        w = os.pwritev(fd, buffers[:cur_batch], idx * block_size)
+                        written_bytes += w
+                        idx += cur_batch
+                else:
+                    for idx in range(total_blocks):
+                        if self.should_stop:
+                            break
+                        w = os.pwrite(fd, aligned_buf, idx * block_size)
+                        written_bytes += w
 
             os.fsync(fd)
             # Invalidate page cache if supported
@@ -199,17 +250,20 @@ class BenchmarkEngine:
             return {"mbs": mbs, "iops": iops, "lat_us": lat_us}
         finally:
             os.close(fd)
+            aligned_buf.close()
 
     def _execute_read(self, filepath: str, profile: Dict[str, Any], total_mb: int) -> Optional[Dict[str, float]]:
         if not os.path.exists(filepath):
             return None
 
         block_size = profile["block_size"]
+        queue_depth = max(1, int(profile.get("queue", 1)))
         file_size = os.path.getsize(filepath)
         if file_size == 0:
             return None
 
         total_blocks = max(1, file_size // block_size)
+        aligned_buf = mmap.mmap(-1, block_size)
 
         fd = self._open_direct(filepath, os.O_RDONLY)
 
@@ -227,22 +281,59 @@ class BenchmarkEngine:
 
             if is_random:
                 count = min(total_blocks, 4096)
-                for _ in range(count):
-                    if self.should_stop:
-                        break
-                    offset = random.randint(0, max(0, total_blocks - 1)) * block_size
-                    os.lseek(fd, offset, os.SEEK_SET)
-                    chunk = os.read(fd, block_size)
-                    read_bytes += len(chunk)
+                if queue_depth > 1 and hasattr(os, "preadv"):
+                    from concurrent.futures import ThreadPoolExecutor
+                    worker_count = min(queue_depth, 16)
+                    worker_bufs = [mmap.mmap(-1, block_size) for _ in range(worker_count)]
+                    offsets = [random.randint(0, max(0, total_blocks - 1)) * block_size for _ in range(count)]
+                    try:
+                        def _read_at(args) -> int:
+                            idx_off, off = args
+                            if self.should_stop:
+                                return 0
+                            buf = worker_bufs[idx_off % worker_count]
+                            return os.preadv(fd, [buf], off)
+                        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                            for r in pool.map(_read_at, enumerate(offsets)):
+                                read_bytes += r
+                    finally:
+                        for b in worker_bufs:
+                            b.close()
+                else:
+                    for _ in range(count):
+                        if self.should_stop:
+                            break
+                        offset = random.randint(0, max(0, total_blocks - 1)) * block_size
+                        r = os.preadv(fd, [aligned_buf], offset)
+                        read_bytes += r
             else:
-                os.lseek(fd, 0, os.SEEK_SET)
-                while read_bytes < file_size:
-                    if self.should_stop:
-                        break
-                    chunk = os.read(fd, block_size)
-                    if not chunk:
-                        break
-                    read_bytes += len(chunk)
+                batch = min(queue_depth, 8)
+                if batch > 1 and hasattr(os, "preadv"):
+                    batch_bufs = [mmap.mmap(-1, block_size) for _ in range(batch)]
+                    try:
+                        idx = 0
+                        while idx < total_blocks:
+                            if self.should_stop:
+                                break
+                            cur_batch = min(batch, total_blocks - idx)
+                            r = os.preadv(fd, batch_bufs[:cur_batch], idx * block_size)
+                            if r == 0:
+                                break
+                            read_bytes += r
+                            idx += cur_batch
+                    finally:
+                        for b in batch_bufs:
+                            b.close()
+                else:
+                    idx = 0
+                    while idx < total_blocks:
+                        if self.should_stop:
+                            break
+                        r = os.preadv(fd, [aligned_buf], idx * block_size)
+                        if r == 0:
+                            break
+                        read_bytes += r
+                        idx += 1
 
             elapsed = time.perf_counter() - start_time
             if elapsed < 0.001 or read_bytes == 0:
@@ -256,3 +347,4 @@ class BenchmarkEngine:
             return {"mbs": mbs, "iops": iops, "lat_us": lat_us}
         finally:
             os.close(fd)
+            aligned_buf.close()
