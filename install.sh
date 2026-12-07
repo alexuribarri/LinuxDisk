@@ -9,7 +9,7 @@ RED='\033[0;31m'
 NC='\033[0m' # No Color
 
 echo -e "${BLUE}====================================================${NC}"
-echo -e "${GREEN}      💾 LinuxDisk: 1-Line Installer for Ubuntu     ${NC}"
+echo -e "${GREEN}      💾 LinuxDisk: 1-Line Installer for Linux      ${NC}"
 echo -e "${BLUE}====================================================${NC}"
 echo ""
 
@@ -20,14 +20,21 @@ else
     SUDO=""
 fi
 
-echo -e "${YELLOW}📦 [1/4] Installing system dependencies (smartmontools, python3, python3-tk)...${NC}"
+echo -e "${YELLOW}📦 [1/4] Installing system dependencies (git, smartmontools, python3, python3-tk, util-linux)...${NC}"
 if command -v apt-get >/dev/null 2>&1; then
     $SUDO apt-get update -qq
-    $SUDO apt-get install -y -qq smartmontools python3 python3-tk python3-pip util-linux
+    $SUDO apt-get install -y -qq git smartmontools python3 python3-tk util-linux
 elif command -v dnf >/dev/null 2>&1; then
-    $SUDO dnf install -y smartmontools python3 python3-tkinter util-linux
+    $SUDO dnf install -y git smartmontools python3 python3-tkinter util-linux
 elif command -v pacman >/dev/null 2>&1; then
-    $SUDO pacman -Sy --noconfirm smartmontools python tk util-linux
+    $SUDO pacman -Sy --noconfirm git smartmontools python tk util-linux
+else
+    echo -e "${RED}Unsupported package manager. Please install git, smartmontools, python3, tkinter, and util-linux manually.${NC}"
+fi
+
+if ! command -v git >/dev/null 2>&1; then
+    echo -e "${RED}Error: git is required to download LinuxDisk.${NC}"
+    exit 1
 fi
 
 INSTALL_DIR="/opt/linuxdisk"
@@ -49,6 +56,6 @@ echo -e "${GREEN}====================================================${NC}"
 echo -e "${GREEN}  ✅ LinuxDisk has been successfully installed!     ${NC}"
 echo -e "${GREEN}====================================================${NC}"
 echo ""
-echo -e "🚀 To launch the Desktop GUI:  ${BLUE}linuxdisk${NC} (or search 'LinuxDisk' in Ubuntu App Grid)"
-echo -e "📟 To launch in Terminal TUI: ${BLUE}linuxdisk --cli${NC}"
+echo -e "🚀 To launch the Desktop GUI:  ${BLUE}sudo -E linuxdisk${NC} (or search 'LinuxDisk' in App Grid)"
+echo -e "📟 To launch in Terminal TUI: ${BLUE}sudo linuxdisk --cli${NC}"
 echo ""

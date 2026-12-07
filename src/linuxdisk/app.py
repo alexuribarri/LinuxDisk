@@ -1,15 +1,18 @@
-import sys
-import os
 import argparse
+import os
+import sys
 
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    __package__ = "src"
+    __package__ = "linuxdisk"
+
+from . import __version__
+
 
 def main():
     parser = argparse.ArgumentParser(description="LinuxDisk — CrystalDisk Unified Suite for Ubuntu / Linux")
     parser.add_argument("--cli", "--tui", action="store_true", help="Launch in interactive Terminal UI mode")
-    parser.add_argument("--version", action="version", version="LinuxDisk 1.0.0")
+    parser.add_argument("--version", action="version", version=f"LinuxDisk {__version__}")
     args = parser.parse_args()
 
     # Determine if GUI should run (DISPLAY or WAYLAND_DISPLAY available and tkinter present)
@@ -20,8 +23,9 @@ def main():
         try:
             import tkinter as tk
             from .gui.main_window import LinuxDiskGUI
+
             root = tk.Tk()
-            app = LinuxDiskGUI(root)
+            LinuxDiskGUI(root)
             root.mainloop()
             return
         except Exception as e:
@@ -29,8 +33,10 @@ def main():
 
     # Launch Terminal UI
     from .tui.terminal_ui import TerminalUI
+
     tui = TerminalUI()
     tui.run()
+
 
 if __name__ == "__main__":
     main()

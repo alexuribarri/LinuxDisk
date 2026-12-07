@@ -1,14 +1,15 @@
-from setuptools import setup, find_packages
+from setuptools import find_packages, setup
 
 setup(
     name="linuxdisk",
-    version="1.0.0",
+    version="1.1.0",
     description="CrystalDisk Unified Suite for Ubuntu and Linux Desktop",
     author="Alex Uribarri",
-    packages=find_packages(),
+    package_dir={"": "src"},
+    packages=find_packages(where="src"),
     entry_points={
         "console_scripts": [
-            "linuxdisk = src.app:main",
+            "linuxdisk = linuxdisk.app:main",
         ],
     },
     install_requires=[],

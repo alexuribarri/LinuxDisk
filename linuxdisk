@@ -34,6 +34,6 @@ if [ -n "$CALLER_USER" ] && [ -z "$XAUTHORITY" ]; then
     fi
 fi
 
-# Run python app
-export PYTHONPATH="${SCRIPT_DIR}:${PYTHONPATH}"
-exec python3 -m src.app "$@"
+# Run python app without adding CWD to PYTHONPATH (safe under sudo/pkexec)
+export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m linuxdisk.app "$@"
